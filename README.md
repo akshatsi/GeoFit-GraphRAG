@@ -1,129 +1,126 @@
-# Graphy v1
+# 🌍 GeoFit GraphRAG
 
-![Graphy Logo](./logo.png)
+A **Geospatial Fitness GraphRAG** application that combines **Neo4j geospatial queries**, **vector semantic search**, and **graph traversal** into a single unified pipeline — powered by open-source LLMs.
 
-Graphy v1 is a real-time GraphRAG (Graph Retrieval-Augmented Generation) application that leverages the power of [LangChain](https://python.langchain.com/), [Neo4j](https://neo4j.com/), and OpenAI's GPT models to extract knowledge from documents and enable natural language querying over a graph database.
+Ask questions like:
+> *"Find me runners who have done high-intensity HYROX training within 5km of Central Park"*
 
-![App Screenshot](./sct.png)
+And get precise, structured answers by fusing three search paradigms in a single Neo4j Cypher query.
 
-## Table of Contents
+## Architecture
 
-- [Overview](#overview)
-- [Features](#features)
-- [Demo](#demo)
-- [Getting Started](#getting-started)
-  - [Prerequisites](#prerequisites)
-  - [Installation](#installation)
-  - [Usage](#usage)
-- [Contributing](#contributing)
-- [License](#license)
-- [Contact](#contact)
+The app executes a **5-step pipeline** for every query:
 
-## Overview
+1. **🧠 Intent Parsing** — Llama 3.3 70B (via Groq) extracts location, radius, and activity from natural language
+2. **📍 Geocoding** — `geopy` converts place names to coordinates (no API key needed)
+3. **🔢 Embedding** — `sentence-transformers` locally embeds the activity description (384-dim)
+4. **⚡ Multi-Step Cypher** — Geospatial filter → Graph hop → Vector similarity → Graph hop → Aggregation
+5. **💬 Answer Synthesis** — LLM generates a natural language response from structured graph results
 
-Graphy v1 allows users to upload a PDF document, which is then processed to extract entities and relationships using OpenAI's GPT models (e.g., `gpt-4o` and `text-ada-002`). The extracted information is stored in a Neo4j graph database. Users can then interact with the graph in real-time by asking natural language questions, which are converted into Cypher queries to retrieve answers from the graph.
+## Tech Stack
 
-## Features
+| Component | Tool | Cost |
+|:---|:---|:---|
+| **LLM** | Groq API → Llama 3.3 70B | Free tier |
+| **Embeddings** | sentence-transformers (all-MiniLM-L6-v2) | Free, runs locally |
+| **Database** | Neo4j AuraDB (graph + vector + geospatial) | Free tier |
+| **Geocoding** | geopy / Nominatim | Free, no API key |
+| **UI** | Streamlit | Free |
 
-- **Real-time GraphRAG**: Extracts knowledge from documents and allows real-time querying.
-- **Modular and Configurable**: Users can set their own credentials for OpenAI and Neo4j.
-- **Natural Language Interface**: Ask questions in plain English and get answers from the graph database.
-- **Visualization**: (Coming Soon) Visual representation of the graph and query results.
-- **Extensible**: Designed to support multiple documents and more conversational interactions in future versions.
+## Graph Data Model
 
-## Demo
+```
+(Runner) -[:RECORDED]-> (Workout) -[:RUNS_ON]-> (Route)
+```
 
-[![Watch the video](https://img.youtube.com/vi/odtGLUPXqfs/hqdefault.jpg)](https://youtu.be/odtGLUPXqfs)
+- **Runner**: name, age, fitness_level
+- **Workout**: type, intensity, duration, summary, summary_embedding (384-dim vector)
+- **Route**: name, location (Neo4j Point), distance_km, terrain, city
 
+### Neo4j Indexes
 
-*Click the image above to watch the demo video on YouTube.*
+- **Point Index** on `Route.location` — enables fast geospatial radius queries
+- **Vector Index** on `Workout.summary_embedding` — enables semantic similarity search
 
 ## Getting Started
 
 ### Prerequisites
 
-- Python 3.10 or higher
-- An OpenAI API key with access to GPT models (e.g., `gpt-4o` or `ada 002`)
-- A Neo4j database instance (local or remote)
-- [Streamlit](https://streamlit.io/)
+- Python 3.10+
+- A [Groq API key](https://console.groq.com) (free)
+- A [Neo4j AuraDB](https://console.neo4j.io) instance (free tier)
 
 ### Installation
 
-1. **Clone the Repository**
+1. **Clone the repository**
 
    ```bash
-   git clone https://github.com/yourusername/graphy-v1.git
-   cd graphy-v1
+   git clone https://github.com/yourusername/geofit-graphrag.git
+   cd geofit-graphrag
    ```
 
-2. **Install Dependencies**
-
-   Create a virtual environment (optional but recommended):
+2. **Create a virtual environment**
 
    ```bash
    python -m venv venv
-   source venv/bin/activate  # On Windows, use `venv\Scripts\activate`
+   source venv/bin/activate  # On Windows: venv\Scripts\activate
    ```
 
-   Install the required packages:
+3. **Install dependencies**
 
    ```bash
    pip install -r requirements.txt
    ```
 
-### Usage
+4. **Set up environment variables**
 
-1. **Set Up Credentials**
+   Copy the example and fill in your keys:
+   ```bash
+   cp .env
+   ```
 
-   - Place your OpenAI API key and Neo4j credentials in a `.env` file or enter them directly in the app's sidebar when running.
-
-   Example `.env` file:
-
+   Edit `.env`:
    ```env
-   OPENAI_API_KEY=your-openai-api-key
-   NEO4J_URL=neo4j+s://your-neo4j-url
-   NEO4J_USERNAME=your-username
+   GROQ_API_KEY=gsk_your_key_here
+   NEO4J_URI=neo4j+s://xxxxx.databases.neo4j.io
+   NEO4J_USERNAME=neo4j
    NEO4J_PASSWORD=your-password
    ```
 
-2. **Run the App**
+### Usage
+
+1. **Seed the database** (first time only)
 
    ```bash
-   streamlit run app.py
+   python seed_data.py
+   ```
+   This creates 30 routes, 50 runners, and 200 workouts with embeddings. Takes ~1 minute.
+
+2. **Run the app**
+
+   ```bash
+   streamlit run main.py
    ```
 
-3. **Interact with the App**
+3. **Ask questions** — try the example queries or write your own!
 
-   - Upload a PDF file using the file uploader.
-   - Once the document is processed, ask questions in the provided text input field.
-   - View the generated Cypher query and the answer retrieved from the graph.
+## Project Structure
 
-## Contributing
+```
+├── main.py            # Streamlit UI
+├── config.py          # Centralized configuration (LLM, embeddings, Neo4j)
+├── schema.py          # Neo4j indexes and constraints setup
+├── seed_data.py       # Synthetic fitness data generator + loader
+├── query_engine.py    # The 5-step geospatial GraphRAG pipeline
+├── requirements.txt   # Python dependencies
+├── .env.example       # Environment variable template
+└── README.md          # This file
+```
 
-Contributions are welcome! Here are some ways you can help:
+## Example Queries
 
-- **Enhancements**: Make the app more conversational or extend it to support multiple documents.
-- **Bug Reports**: Submit issues for any bugs you encounter.
-- **Feature Requests**: Suggest new features or improvements.
-- **Documentation**: Improve documentation and tutorials.
-
-To contribute:
-
-1. Fork the repository.
-2. Create a new branch for your feature or bugfix.
-3. Commit your changes with clear commit messages.
-4. Open a pull request describing your changes.
-
-## License
-
-This project is licensed under the MIT License. See the [LICENSE](./LICENSE) file for details.
-
-## Contact
-
-For questions or inquiries, please contact the developer:
-
-- **Email**: [aianytime07@gmail.com](mailto:aianytime07@gmail.com)
-
----
-
-*Disclaimer: This project is for educational purposes. Please ensure compliance with all applicable laws and regulations when using OpenAI's API and handling data.*
+- `"Find me runners who have done high-intensity HYROX training within 5km of Central Park"`
+- `"Who has done trail runs within 10km of Golden Gate Bridge?"`
+- `"Show me marathon runners near Hyde Park in London"`
+- `"Find ultra-endurance workouts near Richmond Park"`
+- `"Who does interval training near the Embarcadero?"`

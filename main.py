@@ -1,199 +1,304 @@
-import os
-from dotenv import load_dotenv
-from langchain.document_loaders import PyPDFLoader
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain.schema import Document
-from langchain.prompts import PromptTemplate
-from langchain.vectorstores import Neo4jVector
-from langchain.chat_models import ChatOpenAI
-from langchain.embeddings import OpenAIEmbeddings
-from langchain.graphs import Neo4jGraph
-from langchain_experimental.graph_transformers import LLMGraphTransformer
-from langchain.chains.graph_qa.cypher import GraphCypherQAChain
+"""
+main.py — Streamlit UI for the Geospatial Fitness GraphRAG application.
+
+Run with:
+    streamlit run main.py
+"""
+
 import streamlit as st
-import tempfile
-from neo4j import GraphDatabase
+from config import get_graph, get_llm, get_embeddings, GROQ_API_KEY, NEO4J_URI
+from query_engine import run_pipeline
+from seed_data import seed_database
 
-def main():
-    st.set_page_config(
-        layout="wide",
-        page_title="Graphy v1",
-        page_icon=":graph:"
-    )
-    st.sidebar.image('logo.png', use_column_width=True) 
-    with st.sidebar.expander("Expand Me"):
-        st.markdown("""
-    This application allows you to upload a PDF file, extract its content into a Neo4j graph database, and perform queries using natural language.
-    It leverages LangChain and OpenAI's GPT models to generate Cypher queries that interact with the Neo4j database in real-time.
-    """)
-    st.title("Graphy: Realtime GraphRAG App")
 
-    load_dotenv()
+# ── Page Config ───────────────────────────────────────────────────────────────
 
-    # Set OpenAI API key
-    if 'OPENAI_API_KEY' not in st.session_state:
-        st.sidebar.subheader("OpenAI API Key")
-        openai_api_key = st.sidebar.text_input("Enter your OpenAI API Key:", type='password')
-        if openai_api_key:
-            os.environ['OPENAI_API_KEY'] = openai_api_key
-            st.session_state['OPENAI_API_KEY'] = openai_api_key
-            st.sidebar.success("OpenAI API Key set successfully.")
-            embeddings = OpenAIEmbeddings()
-            llm = ChatOpenAI(model_name="gpt-4o")  # Use model that supports function calling
-            st.session_state['embeddings'] = embeddings
-            st.session_state['llm'] = llm
+st.set_page_config(
+    layout="wide",
+    page_title="GeoFit GraphRAG",
+    page_icon="🌍",
+    initial_sidebar_state="expanded",
+)
+
+# ── Custom CSS ────────────────────────────────────────────────────────────────
+
+st.markdown("""
+<style>
+    /* Main container */
+    .main .block-container {
+        padding-top: 2rem;
+        max-width: 1200px;
+    }
+    
+    /* Step indicators */
+    .step-box {
+        background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+        border-radius: 12px;
+        padding: 12px 16px;
+        margin: 6px 0;
+        border-left: 4px solid #0f3460;
+        color: #e0e0e0;
+        font-size: 0.9rem;
+    }
+    .step-box.done {
+        border-left-color: #00d2ff;
+    }
+    .step-box.skipped {
+        border-left-color: #666;
+        opacity: 0.6;
+    }
+    
+    /* Result cards */
+    .result-card {
+        background: linear-gradient(135deg, #0f0c29 0%, #1a1a3e 50%, #24243e 100%);
+        border-radius: 16px;
+        padding: 20px;
+        margin: 12px 0;
+        border: 1px solid rgba(0, 210, 255, 0.15);
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+    }
+    .result-card:hover {
+        border-color: rgba(0, 210, 255, 0.4);
+        box-shadow: 0 6px 30px rgba(0, 210, 255, 0.1);
+    }
+    
+    /* Score badge */
+    .score-badge {
+        background: linear-gradient(135deg, #00d2ff, #3a7bd5);
+        color: white;
+        padding: 4px 12px;
+        border-radius: 20px;
+        font-weight: 600;
+        font-size: 0.85rem;
+        display: inline-block;
+    }
+    
+    /* Metric boxes */
+    .metric-row {
+        display: flex;
+        gap: 8px;
+        margin-top: 8px;
+        flex-wrap: wrap;
+    }
+    .metric-tag {
+        background: rgba(255, 255, 255, 0.08);
+        padding: 4px 10px;
+        border-radius: 8px;
+        font-size: 0.8rem;
+        color: #b0b0b0;
+    }
+    
+    /* Header styling */
+    .app-title {
+        background: linear-gradient(135deg, #00d2ff, #3a7bd5, #a855f7);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        font-size: 2.5rem;
+        font-weight: 800;
+        margin-bottom: 0;
+    }
+    .app-subtitle {
+        color: #888;
+        font-size: 1.1rem;
+        margin-top: 0;
+    }
+    
+    /* Example query chips */
+    .example-chip {
+        background: rgba(0, 210, 255, 0.1);
+        border: 1px solid rgba(0, 210, 255, 0.2);
+        color: #00d2ff;
+        padding: 6px 14px;
+        border-radius: 20px;
+        font-size: 0.85rem;
+        cursor: pointer;
+        display: inline-block;
+        margin: 4px;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+
+# ── Sidebar ───────────────────────────────────────────────────────────────────
+
+with st.sidebar:
+    st.markdown("## 🌍 GeoFit GraphRAG")
+    st.markdown("*Geospatial + Semantic + Graph*")
+    st.divider()
+
+    # Connection status
+    st.markdown("### ⚡ Connection Status")
+
+    # Groq
+    if GROQ_API_KEY:
+        st.success("✅ Groq API (Llama 3.3 70B)", icon="🤖")
     else:
-        embeddings = st.session_state['embeddings']
-        llm = st.session_state['llm']
+        st.error("❌ Groq API key not set", icon="🤖")
+        st.caption("Add `GROQ_API_KEY` to your `.env` file")
 
-    # Initialize variables
-    neo4j_url = None
-    neo4j_username = None
-    neo4j_password = None
-    graph = None
+    # Neo4j
+    if NEO4J_URI:
+        try:
+            if "graph" not in st.session_state:
+                st.session_state["graph"] = get_graph()
+            st.success("✅ Neo4j AuraDB connected", icon="🗄️")
+        except Exception as e:
+            st.error(f"❌ Neo4j: {e}", icon="🗄️")
+    else:
+        st.error("❌ Neo4j URI not set", icon="🗄️")
+        st.caption("Add `NEO4J_URI` to your `.env` file")
 
-    # Set Neo4j connection details
-    if 'neo4j_connected' not in st.session_state:
-        st.sidebar.subheader("Connect to Neo4j Database")
-        neo4j_url = st.sidebar.text_input("Neo4j URL:", value="neo4j+s://<your-neo4j-url>")
-        neo4j_username = st.sidebar.text_input("Neo4j Username:", value="neo4j")
-        neo4j_password = st.sidebar.text_input("Neo4j Password:", type='password')
-        connect_button = st.sidebar.button("Connect")
-        if connect_button and neo4j_password:
+    st.divider()
+
+    # Seed data button
+    st.markdown("### 🌱 Seed Data")
+    st.caption("Load synthetic fitness data into Neo4j (30 routes, 50 runners, 200 workouts)")
+    if st.button("🚀 Seed Database", use_container_width=True, type="primary"):
+        with st.spinner("Seeding database... This may take a minute."):
             try:
-                graph = Neo4jGraph(
-                    url=neo4j_url, 
-                    username=neo4j_username, 
-                    password=neo4j_password
-                )
-                st.session_state['graph'] = graph
-                st.session_state['neo4j_connected'] = True
-                # Store connection parameters for later use
-                st.session_state['neo4j_url'] = neo4j_url
-                st.session_state['neo4j_username'] = neo4j_username
-                st.session_state['neo4j_password'] = neo4j_password
-                st.sidebar.success("Connected to Neo4j database.")
+                seed_database()
+                st.success("Database seeded successfully!")
+                # Refresh the graph connection to pick up new schema
+                st.session_state["graph"] = get_graph()
             except Exception as e:
-                st.error(f"Failed to connect to Neo4j: {e}")
+                st.error(f"Seeding failed: {e}")
+
+    st.divider()
+
+    # App info
+    with st.expander("ℹ️ How It Works"):
+        st.markdown("""
+        **5-Step Pipeline:**
+        1. 🧠 **Intent Parsing** — LLM extracts location, radius, and activity
+        2. 📍 **Geocoding** — Converts place names to coordinates
+        3. 🔢 **Embedding** — Embeds activity description locally
+        4. ⚡ **Cypher** — Geospatial + Vector + Graph query
+        5. 💬 **Answer** — LLM synthesizes natural language response
+        
+        **Stack:** Groq (Llama 3.3) · sentence-transformers · Neo4j · Streamlit
+        """)
+
+
+# ── Main Content ──────────────────────────────────────────────────────────────
+
+st.markdown('<p class="app-title">GeoFit GraphRAG</p>', unsafe_allow_html=True)
+st.markdown('<p class="app-subtitle">Find runners, workouts, and routes using natural language — powered by geospatial, semantic, and graph search.</p>', unsafe_allow_html=True)
+
+st.markdown("")
+
+# Example queries
+st.markdown("**💡 Try an example:**")
+example_queries = [
+    "Find me runners who have done high-intensity HYROX training within 5km of Central Park",
+    "Who has done trail runs within 10km of Golden Gate Bridge?",
+    "Show me marathon runners near Hyde Park in London",
+    "Find ultra-endurance workouts near Richmond Park",
+    "Who does interval training near the Embarcadero?",
+]
+
+# Create columns for example query buttons
+cols = st.columns(2)
+for i, eq in enumerate(example_queries):
+    with cols[i % 2]:
+        if st.button(f"🔍 {eq}", key=f"example_{i}", use_container_width=True):
+            st.session_state["query_input"] = eq
+
+st.markdown("")
+st.divider()
+
+# Query input
+query = st.text_input(
+    "🔎 Ask a question about runners, workouts, or routes:",
+    value=st.session_state.get("query_input", ""),
+    placeholder="e.g., Find runners who did HYROX near Central Park...",
+    key="main_query",
+)
+
+# Run query
+if st.button("⚡ Search", type="primary", use_container_width=True) and query:
+    if "graph" not in st.session_state:
+        st.error("❌ Please connect to Neo4j first. Check your `.env` file and restart the app.")
+    elif not GROQ_API_KEY:
+        st.error("❌ Please set your `GROQ_API_KEY` in the `.env` file.")
     else:
-        graph = st.session_state['graph']
-        neo4j_url = st.session_state['neo4j_url']
-        neo4j_username = st.session_state['neo4j_username']
-        neo4j_password = st.session_state['neo4j_password']
+        # Execute the pipeline with progress tracking
+        progress_container = st.container()
+        
+        with st.spinner("Running the 5-step GraphRAG pipeline..."):
+            try:
+                result = run_pipeline(query, st.session_state["graph"])
+            except Exception as e:
+                st.error(f"Pipeline error: {e}")
+                st.stop()
 
-    # Ensure that the Neo4j connection is established before proceeding
-    if graph is not None:
-        # File uploader
-        uploaded_file = st.file_uploader("Please select a PDF file.", type="pdf")
+        # ── Display Results ───────────────────────────────────────────────
 
-        if uploaded_file is not None and 'qa' not in st.session_state:
-            with st.spinner("Processing the PDF..."):
-                # Save uploaded file to temporary file
-                with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-                    tmp_file.write(uploaded_file.read())
-                    tmp_file_path = tmp_file.name
-
-                # Load and split the PDF
-                loader = PyPDFLoader(tmp_file_path)
-                pages = loader.load_and_split()
-
-                text_splitter = RecursiveCharacterTextSplitter(chunk_size=200, chunk_overlap=40)
-                docs = text_splitter.split_documents(pages)
-
-                lc_docs = []
-                for doc in docs:
-                    lc_docs.append(Document(page_content=doc.page_content.replace("\n", ""), 
-                    metadata={'source': uploaded_file.name}))
-
-                # Clear the graph database
-                cypher = """
-                  MATCH (n)
-                  DETACH DELETE n;
-                """
-                graph.query(cypher)
-
-                # Define allowed nodes and relationships
-                allowed_nodes = ["Patient", "Disease", "Medication", "Test", "Symptom", "Doctor"]
-                allowed_relationships = ["HAS_DISEASE", "TAKES_MEDICATION", "UNDERWENT_TEST", "HAS_SYMPTOM", "TREATED_BY"]
-
-                # Transform documents into graph documents
-                transformer = LLMGraphTransformer(
-                    llm=llm,
-                    allowed_nodes=allowed_nodes,
-                    allowed_relationships=allowed_relationships,
-                    node_properties=False, 
-                    relationship_properties=False
-                ) 
-
-                graph_documents = transformer.convert_to_graph_documents(lc_docs)
-                graph.add_graph_documents(graph_documents, include_source=True)
-
-                # Use the stored connection parameters
-                index = Neo4jVector.from_existing_graph(
-                    embedding=embeddings,
-                    url=neo4j_url,
-                    username=neo4j_username,
-                    password=neo4j_password,
-                    database="neo4j",
-                    node_label="Patient",  # Adjust node_label as needed
-                    text_node_properties=["id", "text"], 
-                    embedding_node_property="embedding", 
-                    index_name="vector_index", 
-                    keyword_index_name="entity_index", 
-                    search_type="hybrid" 
+        # Pipeline steps
+        with st.expander("🔬 Pipeline Steps", expanded=False):
+            for step in result["steps"]:
+                icon = "✅" if step["status"] == "done" else "⏭️" if step["status"] == "skipped" else "🔄"
+                status_class = step["status"]
+                detail = step.get("detail", "")
+                st.markdown(
+                    f'<div class="step-box {status_class}">'
+                    f'{icon} <strong>Step {step["step"]}:</strong> {step["name"]} '
+                    f'<span style="color: #888;">— {detail}</span></div>',
+                    unsafe_allow_html=True,
                 )
 
-                st.success(f"{uploaded_file.name} preparation is complete.")
+        # Parsed Intent
+        with st.expander("🧠 Parsed Intent", expanded=False):
+            col1, col2, col3 = st.columns(3)
+            intent = result["intent"]
+            with col1:
+                st.metric("📍 Location", intent.get("location", "None"))
+            with col2:
+                st.metric("📏 Radius", f"{intent.get('radius_km', 5)} km")
+            with col3:
+                st.metric("🎯 Activity", intent.get("activity_description", "—"))
+            
+            if result["coordinates"]:
+                st.caption(f"Geocoded to: `({result['coordinates'][0]:.4f}, {result['coordinates'][1]:.4f})`")
 
-                # Retrieve the graph schema
-                schema = graph.get_schema
+        # Generated Cypher
+        with st.expander("📝 Generated Cypher Query", expanded=False):
+            st.code(result["cypher"], language="cypher")
 
-                # Set up the QA chain
-                template = """
-                Task: Generate a Cypher statement to query the graph database.
+        st.divider()
 
-                Instructions:
-                Use only relationship types and properties provided in schema.
-                Do not use other relationship types or properties that are not provided.
+        # Answer
+        st.markdown("### 💬 Answer")
+        st.markdown(result["answer"])
 
-                schema:
-                {schema}
+        st.divider()
 
-                Note: Do not include explanations or apologies in your answers.
-                Do not answer questions that ask anything other than creating Cypher statements.
-                Do not include any text other than generated Cypher statements.
+        # Result cards
+        if result["results"]:
+            st.markdown(f"### 📊 Detailed Results ({len(result['results'])} matches)")
+            
+            for i, row in enumerate(result["results"]):
+                with st.container():
+                    st.markdown(
+                        f'<div class="result-card">'
+                        f'<div style="display:flex; justify-content:space-between; align-items:center;">'
+                        f'<h4 style="margin:0; color:#fff;">🏃 {row.get("RunnerName", "Unknown")}</h4>'
+                        f'<span class="score-badge">Score: {row.get("SemanticScore", 0):.2f}</span>'
+                        f'</div>'
+                        f'<div class="metric-row">'
+                        f'<span class="metric-tag">🏋️ {row.get("WorkoutType", "—")}</span>'
+                        f'<span class="metric-tag">🔥 {row.get("Intensity", "—")} intensity</span>'
+                        f'<span class="metric-tag">⏱️ {row.get("DurationMin", "—")} min</span>'
+                        f'<span class="metric-tag">💪 {row.get("FitnessLevel", "—")}</span>'
+                        f'<span class="metric-tag">📍 {row.get("RouteName", "—")} ({row.get("RouteCity", "")})</span>'
+                        + (f'<span class="metric-tag">📏 {row.get("DistanceFromTargetKm", "—")} km away</span>' if "DistanceFromTargetKm" in row else '')
+                        + f'</div>'
+                        f'<p style="color:#aaa; margin-top:10px; font-size:0.9rem;">{row.get("WorkoutSummary", "")}</p>'
+                        f'</div>',
+                        unsafe_allow_html=True,
+                    )
+        else:
+            st.info("No matching results found. Try adjusting the location, radius, or activity description.")
 
-                Question: {question}""" 
-
-                question_prompt = PromptTemplate(
-                    template=template, 
-                    input_variables=["schema", "question"] 
-                )
-
-                qa = GraphCypherQAChain.from_llm(
-                    llm=llm,
-                    graph=graph,
-                    cypher_prompt=question_prompt,
-                    verbose=True,
-                    allow_dangerous_requests=True
-                )
-                st.session_state['qa'] = qa
-    else:
-        st.warning("Please connect to the Neo4j database before you can upload a PDF.")
-
-    if 'qa' in st.session_state:
-        st.subheader("Ask a Question")
-        with st.form(key='question_form'):
-            question = st.text_input("Enter your question:")
-            submit_button = st.form_submit_button(label='Submit')
-
-        if submit_button and question:
-            with st.spinner("Generating answer..."):
-                res = st.session_state['qa'].invoke({"query": question})
-                st.write("\n**Answer:**\n" + res['result'])
-
-if __name__ == "__main__":
-    main()
-
-
-
+# Clear query input after use
+if "query_input" in st.session_state and st.session_state.get("main_query") == st.session_state.get("query_input"):
+    del st.session_state["query_input"]
